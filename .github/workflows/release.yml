@@ -40,9 +40,52 @@ jobs:
           $jar = Get-ChildItem -Recurse -Filter *.jar |
             Where-Object { $_.Name -notlike "original-*" } |
             Select-Object -First 1
+          if (-not $jar) { throw "No JAR file found after build." }
+
           New-Item -ItemType Directory -Force -Path input | Out-Null
           Copy-Item $jar.FullName -Destination input\PawPal.jar
-          jpackage --type app-image --name PawPal --input input --main-jar PawPal.jar --win-console --dest dist
+
+          $mainClass = $null
+          if (Test-Path "pom.xml") {
+            $pomXml = [xml](Get-Content "pom.xml")
+            $mainClass = $pomXml.project.properties.'exec.mainClass'
+            if (-not $mainClass) { $mainClass = $pomXml.project.properties.'main.class' }
+          }
+          if (-not $mainClass) {
+            $mainFile = Get-ChildItem -Recurse -Filter *.java |
+              Select-String -Pattern "public static void main" |
+              Select-Object -First 1
+            if ($mainFile) {
+              $pkgLine = Get-Content $mainFile.Path |
+                Select-String -Pattern "^\s*package\s+([^;]+);" |
+                Select-Object -First 1
+              $className = [System.IO.Path]::GetFileNameWithoutExtension($mainFile.Path)
+              if ($pkgLine) {
+                $pkg = $pkgLine.Matches[0].Groups[1].Value.Trim()
+                $mainClass = "$pkg.$className"
+              } else {
+                $mainClass = $className
+              }
+            }
+          }
+
+          $jpArgs = @(
+            "--type", "app-image",
+            "--name", "PawPal",
+            "--input", "input",
+            "--main-jar", "PawPal.jar",
+            "--win-console",
+            "--dest", "dist"
+          )
+          if ($mainClass) {
+            Write-Host "Using main class: $mainClass"
+            $jpArgs += @("--main-class", $mainClass)
+          }
+
+          jpackage @jpArgs
+          if (-not (Test-Path "dist\PawPal\PawPal.exe")) {
+            throw "jpackage did not produce dist\PawPal\PawPal.exe"
+          }
           Compress-Archive -Path dist\PawPal\* -DestinationPath PawPal-windows-x64.zip -Force
 
       - name: Upload PawPal Release
