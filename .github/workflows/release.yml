@@ -1,0 +1,54 @@
+name: PawPal CI/CD Release
+
+on:
+  push:
+    branches: [ "**" ]
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-pawpal-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build PawPal JAR
+        shell: pwsh
+        run: |
+          if (Test-Path "pom.xml") {
+            mvn -B -DskipTests package
+          } elseif (Test-Path "build.xml") {
+            choco install ant -y --no-progress
+            ant jar
+          } else {
+            New-Item -ItemType Directory -Force -Path out | Out-Null
+            javac -d out (Get-ChildItem -Recurse -Filter *.java | ForEach-Object FullName)
+            jar --create --file PawPal.jar -C out .
+          }
+
+      - name: Package PawPal Windows EXE
+        shell: pwsh
+        run: |
+          $jar = Get-ChildItem -Recurse -Filter *.jar |
+            Where-Object { $_.Name -notlike "original-*" } |
+            Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path input | Out-Null
+          Copy-Item $jar.FullName -Destination input\PawPal.jar
+          jpackage --type app-image --name PawPal --input input --main-jar PawPal.jar --win-console --dest dist
+          Compress-Archive -Path dist\PawPal\* -DestinationPath PawPal-windows-x64.zip -Force
+
+      - name: Upload PawPal Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}.{1}', github.run_number, github.run_attempt) }}
+          files: |
+            dist/PawPal/PawPal.exe
+            PawPal-windows-x64.zip
